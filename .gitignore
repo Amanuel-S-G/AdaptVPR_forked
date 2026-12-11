@@ -54,3 +54,13 @@ Thumbs.db
 
 # Retained locally for the Hugging Face data release
 /DATA_AVAILABILITY.md
+
+# Reproduction resources normally live beside this repository, under the project
+# parent. Also guard against accidentally placing local resources inside it.
+/environments/
+/external/
+/models/
+/datasets/
+/cache/
+/experiments/
+/.venv/
