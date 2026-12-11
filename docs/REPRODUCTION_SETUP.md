@@ -1,4 +1,4 @@
-# Phase 1 reproduction setup
+# AdaptVPR reproduction setup
 
 Validated 2026-12-11. This is a local core-environment baseline, not a claim to
 reproduce the authors' complete software stack or real-model results.
@@ -176,3 +176,205 @@ Evidence files: `environment-validation.json`, `unit-tests.log`, `pip-check.log`
    remain unvalidated and belong to later phases. No generation, routing,
    prompting, verification or acceptance methodology was changed. Nothing was
    committed or pushed.
+
+## Phase 2: real Qwen vision planner through Ollama
+
+Validated 2026-12-11 on `reproduction`, baseline
+`94a63abea1753f3110dbb8b782d4f8c991bf42fd` (the committed Phase 1 setup).
+Integration is **configuration-only**: production client, planner, scheduler,
+prompt rules, reflection contracts and verification thresholds are unchanged.
+The only new tracked-source candidate is `scripts/phase2_smoke.py`, plus this
+updated document. `.env` is local and Git-ignored. No commit/push was made.
+
+### Server, configuration and model identity
+
+- Existing Ollama **0.40.16**, active system service, user `ollama`, executable
+  `/usr/local/bin/ollama serve`; native API and `/v1/chat/completions` work.
+- Existing service configuration already sets
+  `OLLAMA_MODELS=/mnt/data/ollama-models`. This shared store was reused, not moved.
+  Setting `OLLAMA_MODELS` only in a client shell would not relocate the service's
+  downloads. No service/configuration or existing model was modified.
+- Downloaded **`qwen3-vl:4b-instruct`**, GGUF, **4.0B / Q4_K_M**, `llamacpp` runner;
+  installed manifest size **3,337,225,651 bytes** (~3.11 GiB).
+  Digest: `84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318`.
+- Existing `qwen3:8b` and `qwen3.8:latest` digests were unchanged. No other model
+  was unloaded or removed. Qwen's bundled vision encoder is included; no separate
+  AdaptVPR verifier CLIP weights, VisMatch, IC-Light or LightX2V were installed.
+- All **56 dependency versions still match the Phase 1 constraints**. No packages
+  or Conda environments were changed. Python 3.10.22, OpenAI 1.109.1 and
+  PyTorch 2.6.0+cu124 remain the baseline; Ollama executes the planner independently
+  of this Python environment's PyTorch runtime.
+
+The local `.env`, based on `configs/default.env.example`, contains:
+
+```dotenv
+ADAPTVPR_PLANNER_API_BASE=http://127.0.0.1:11434/v1
+ADAPTVPR_PLANNER_API_KEY=ollama
+ADAPTVPR_PLANNER_MODEL=qwen3-vl:4b-instruct
+OPENAI_TIMEOUT=120
+OPENAI_MAX_RETRIES=0
+ADAPTVPR_ENABLE_CLOUD_LLM=0
+ADAPTVPR_FORCE_MOCK_LLM=0
+ADAPTVPR_DISABLE_MOCK=1
+ADAPTVPR_VLM_ROUTER_RETRIES=0
+```
+
+All routing and prompt settings remain at their template values, including
+weather eligibility **0.55** and occlusion eligibility **0.58**. The harness
+injects the verified real client and temporarily enables mock generators and
+mock evaluation only inside its mixed-backend stage, restoring strict mode
+in `finally`. It never uses the global mock-LLM switch.
+
+### Repeat the validation
+
+From the repository in Bash, reuse the existing environment; do not reinstall:
+
+```bash
+source configs/reproduction.env.sh
+python_bin="$ADAPTVPR_REPRO_ENV/bin/python"
+test "$(git branch --show-current)" = reproduction
+# Already downloaded here. On a new machine, inspect the SERVER's model storage
+# before downloading; this command leaves existing models intact.
+# ollama pull qwen3-vl:4b-instruct
+
+"$python_bin" scripts/phase2_smoke.py \
+  --inputs "$ADAPTVPR_PROJECT_ROOT/experiments/phase2-planner/inputs.json" \
+  --output "$ADAPTVPR_PROJECT_ROOT/experiments/phase2-planner/run-repeat" \
+  --repeat-index 1 --repeat 2 --mixed-count 4
+"$python_bin" -m unittest discover -s tests -p 'test_*.py' -v
+"$python_bin" -m pip check
+```
+
+Use a **new output directory** on every run. The input manifest is a JSON list
+such as `[{"id":"street","path":"/existing/image.jpg"}, ...]`; relative image
+paths resolve beside the manifest. Choose a valid `--repeat-index` (use 0 for
+one image). The local eight-image manifest references existing shared datasets,
+not copied data: three Bonn query PNGs, three Freiburg query JPEGs, and matching
+summer/winter Nordland frames. Nordland is an out-of-domain railway control,
+not a substitute for the official street-view demo. Source hashes and encoded
+JPEG previews are retained. Nothing from GSV-Cities was downloaded.
+
+The harness returns **exit 1 for any strict schema mismatch**, even when the
+production planner successfully normalizes the response. Both observed runs
+returned 1 for this reason; neither had API errors or a failed pipeline assertion.
+This signal is intentional and should not be mistaken for an all-green quality
+validation. Raw responses are never repaired by the harness. It uses existing
+private capability/reflection methods for controlled diagnostics, so future
+upstream interface changes may require updating this script.
+
+### Results and resource measurements
+
+Evidence root: `<project>/experiments/phase2-planner/`.
+`run-01` preserves initial cold-start evidence; `run-02` uses the final harness,
+adds identical-text/different-image controls, repeats a usable street image,
+omits defect hints from reflection feedback, and exercises Dual mock generation.
+
+| Measurement | Initial run | Final run |
+| --- | --- | --- |
+| Real VLM requests / valid JSON objects | 15 / 15 | 18 / 18 |
+| Strict field/type/enum compliance | 11/15 | 17/18 |
+| API errors / timeouts | 0 / 0 | 0 / 0 |
+| First request, model initially not resident | 45.51 s | 4.75 s |
+| Median warm planning request | 3.00 s | 2.93 s |
+| Warm planning range | 1.81–3.53 s | 2.65–3.37 s |
+| Peak sampled total GPU memory | 4,798 MiB | 4,798 MiB |
+| Peak sampled system memory used | 19,104 MiB | 19,246 MiB |
+
+The second first request is a reload after Ollama's residency expired, with disk
+and runtime caches already warm; it is not equivalent to the first-ever load.
+Latency includes SDK transport and generation, excluding post-request diagnostics.
+Warm statistics cover planning/repeated planning, not reflection/mixed requests.
+Resources were polled approximately every 0.5 s plus query overhead: these are
+**observed system-wide peaks**, not exact model allocations. Final baseline was
+172 MiB GPU and 15,169 MiB system memory used; final observed increases were
+4,626 MiB GPU and ~4,077 MiB system memory. Other processes can affect these deltas.
+`ollama ps` reported **100% GPU**, **4096-token active context**, ~3.6 GB loaded
+model size. The model metadata's 262144 context limit is not the active context.
+All responses ended with `finish_reason=stop`; no truncation was observed.
+
+Eight serial `plan_image()` decisions were identical across runs:
+
+| Input | Weather / occlusion scores | Route / condition |
+| --- | --- | --- |
+| Bonn close facade | 0.0 / 0.0 | Skip; bad image |
+| Bonn open road | 0.8 / 0.8 | Global / overcast |
+| Bonn narrow street with parked cars | 0.8 / 0.8 | Local / vehicle |
+| Freiburg open street | 0.8 / 0.8 | Dual / overcast + vehicle |
+| Freiburg traffic queue | 0.8 / 0.8 | Global / overcast |
+| Freiburg street with vegetation | 0.8 / 0.8 | Local / vehicle |
+| Nordland summer and winter railway | 0.0 / 0.0 each | Skip; bad image |
+
+Placement text varied with the image, e.g. `center of road, near white lane
+markings`, `parking bay`, and `right lane, behind white car, near crosswalk`.
+Final prompts use the existing deterministic rules: Global starts `overcast
+street scene, uniform cloudy sky, soft diffuse daylight`; Local asks for the
+existing controlled multi-occlusion policy; Dual combines heavy overcast and
+one large vehicle. Full prompts, scene attributes, quota scores and normalized
+records are in `results.json`. Route diversity is partly scheduler state, not
+proof of varied VLM scoring. Planning-only runs do not update accepted-Global
+weather counts; they do not simulate the full generation/acceptance trajectory.
+
+The controlled test held filename/city text fixed (`controlled.jpg`/`controlled`):
+facade scores were 0.0/0.0 with `bad_image=true`; the open street scored 0.8/0.6
+with `bad_image=false`. This supports actual image dependence. Repeating the
+same usable image three times with identical metadata preserved scores 0.8/0.8,
+weather `overcast`, occluder `vehicle`, and safe-weather list; wording varied.
+Changing metadata in the controlled test also changed its occlusion score, so
+these observations are not evidence of deterministic or calibrated scoring.
+
+Both two-image reflection calls used a **synthetic diagnostic black rectangle**
+on a real source, plus fabricated failure feedback. In the final run the feedback
+did not name the defect. Local and Dual identified the black artifact and absent
+vehicle; Dual also identified missing rain. They returned valid corrective
+prompt JSON in 3.39 s / 2.75 s. These test prompt rewriting, not a real verifier
+or successful repair. Local also hallucinated a side-border violation (the mask
+has 25% side clearance), and Dual's `occluder_change` field said `none` despite
+its rewritten prompt requesting a van. Existing authoritative contracts remain
+appended and unchanged. Reflection quality therefore needs further evaluation.
+
+Final mixed test: one Skip, **Global mock rejection**, **Local mock acceptance**,
+and **Dual mock rejection**, using a real Qwen planning call for each. Output
+existence/dimensions and training-eligibility flags were checked. Evidence is
+explicitly under `mixed-MOCK-NOT-TRAINING`; mock scores and even accepted mock
+images **must not be treated as training data or scientific acceptance results**.
+The initial run also covered a Global mock acceptance and Local mock rejection.
+
+### Compatibility, limitations and evidence
+
+- Existing OpenAI client works unchanged: text plus RGB JPEG data URLs, longest
+  side <=1024, JPEG quality 90; `response_format={"type":"json_object"}`;
+  temperature 0.2; normal message `content`. Encoded files are validated and
+  retained beside each call. No thinking/reasoning content or `<think>` wrapper
+  appeared; this instruct model advertises vision/completion/tools, not thinking.
+  Results do not establish compatibility of other Qwen/thinking tags.
+- JSON-object mode enforces syntax, **not the requested schema or semantic quality**.
+  Initial responses sometimes returned `safe_global_weathers: null`; one skipped
+  railway response in each run used literal `"null"` weather/occlusion strings.
+  The existing normalization handled these observed cases, so no client fix or
+  production regression test was needed. Final strict compliance was 94.4%, not
+  100%. Schema-only checks also miss copied prompt placeholders in skipped scenes.
+- All five usable street scenes received 0.8/0.8 and only `overcast` in the safe
+  list, including already-overcast Bonn images and a crowded Freiburg street.
+  Broad scene discrimination works; placement legality, score calibration,
+  weather diversity and reflection precision remain quality risks. No prompt,
+  sampling, schema-enforcement or threshold change was made to hide them.
+- `plan_image()` uses the parent directory name as city (`images` for Bonn and
+  Freiburg); source provenance in the manifest supplies the actual collection.
+  This behavior was preserved. Cross-image filename controls are recorded
+  separately from normal production planning.
+- All **16 existing unit tests passed** again; `pip check` passed. No dependency
+  installation was performed. All 56 installed versions match the constraint
+  file; pip's Conda build has a local direct-URL entry in `pip freeze`, so version
+  comparison uses installed distribution metadata rather than that URL.
+- Evidence: `inspection-before.json`, `tags-after-pull.json`, `model-pull.jsonl`,
+  `inputs.json`, `contact-sheet.jpg`, both run logs, and per-run `metadata.json`,
+  `calls/*-http-response.json` (SDK response bodies), `calls/*-call.json` (raw text,
+  parsed JSON, schema diagnostics, latency, request text and Ollama residency),
+  encoded JPEG inputs, `resources.jsonl`, `results.json`, `summary.json`.
+  `unit-tests.log`, `pip-check.log`, `pip-freeze.txt`, and `final-checks.json`
+  capture tests, package consistency, model preservation, disk and Git hygiene.
+
+There is no transport or laptop-capacity blocker for this planner. Strict schema
+reliability and semantic quality remain open findings. Real generation,
+verification, full reflection repair, the official ten-image demo and Arrhenius
+ARM64 execution remain unvalidated and require later phases.
