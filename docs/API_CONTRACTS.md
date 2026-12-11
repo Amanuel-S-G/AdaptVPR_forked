@@ -52,7 +52,7 @@ Request:
   "seed": 42,
   "highres_scale": 1.0,
   "highres_denoise": 0.3,
-  "num_inference_steps": 20,
+  "num_inference_steps": 25,
   "highres_steps": 20
 }
 ```

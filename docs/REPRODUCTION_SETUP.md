@@ -657,3 +657,333 @@ validation. The smoke script reuses the Phase 2 resource monitor.
 There is no remaining blocker for independent laptop verification. Full
 real-generation integration, reflection repair and ARM64/HPC deployment remain
 unvalidated. The selected x86-64 wheels are not an Arrhenius environment lock.
+
+## Phase 4: real IC-Light Global generation
+
+Validated 2026-12-11 on `reproduction`, baseline
+`170b5e8bdf727840e3905da79a662494093551e8`. Evidence root:
+`<project>/experiments/phase4-iclight`; the complete run is `run-01` (exit 0).
+All inference is real. No production adapter, planner, scheduler, prompt rule,
+score formula or threshold was changed. No commits or pushes were made.
+
+### Isolated environment and reference assets
+
+Created `<project>/environments/adaptvpr-iclight`, Python **3.10.22**. All **71**
+packages in `adaptvpr-repro` still match their Phase 1/3 pins. The new environment
+contains 58 distributions, exactly pinned in
+[`configs/reproduction-phase4-iclight-linux-x86_64-py310.constraints.txt`](../configs/reproduction-phase4-iclight-linux-x86_64-py310.constraints.txt).
+Key versions:
+
+| Component | Version |
+| --- | --- |
+| torch / CUDA runtime | 2.6.0+cu124 / 12.4 |
+| diffusers / transformers | 0.32.2 / 4.57.6 |
+| accelerate / huggingface_hub | 1.2.1 / 0.36.2 |
+| FastAPI / Starlette / Uvicorn | 0.115.12 / 0.46.2 / 0.34.2 |
+| Pydantic / safetensors | 2.12.5 / 0.8.0 |
+| NumPy / Pillow | 1.26.4 / 11.3.0 |
+
+The adapter, rather than the upstream Gradio demo, determined the runtime.
+`adapters/requirements.txt` alone is incomplete for real inference: torch,
+Diffusers, Transformers and their runtime dependencies are also needed.
+The upstream demo pins Diffusers 0.27.2 and Transformers 4.36.2; those demo pins
+were not used. This is the tested adapter-compatible environment, not a claim
+to recreate the upstream demo's environment. No Gradio, rembg, PEFT, OpenCV,
+xformers, torchvision or LightX2V was installed in the IC-Light environment.
+Existing CUDA wheel archives and the compatible CPython 3.10 torch wheel were
+reused. `wheel-reuse.json` records cache provenance; model files were not duplicated.
+
+All adapter revision constants were checked before download:
+
+| Asset | Exact revision |
+| --- | --- |
+| IC-Light source | `bcf3f29ca85be8a4686215f477b546f5030be8b7` |
+| `stable-diffusion-v1-5/stable-diffusion-v1-5` | `451f4fe16113bff5a5d2269ed5ad43b0592e9a14` |
+| `lllyasviel/ic-light`, `iclight_sd15_fc.safetensors` | `9cad1878695f546a7fb9eaca14e2a89131ba5ffe` |
+
+The source checkout is `<project>/external/IC-Light` and is unmodified. Downloaded
+only the SD1.5 UNet, VAE, text encoder, tokenizer, scheduler/processor configuration,
+model index/card and the FC checkpoint/card. No monolithic SD checkpoint, alternate
+precision variant, safety-checker weights, FBC weights or datasets were downloaded.
+No matching weights were found in the inspected existing caches.
+
+Hashes and selected filenames are locked in
+[`configs/reproduction-phase4-models.json`](../configs/reproduction-phase4-models.json).
+The FC checkpoint SHA-256 is
+`a033fbaaa2f3f7859fa6a4477ee63ebbf9c116bf3569d5811856d2807f3468cd`.
+Files occupy **5,985,828,534 bytes (~5.58 GiB)**: ~4.27 GB SD1.5 and ~1.72 GB
+IC-Light. HF snapshots live in the project cache, with aliases under `models/`.
+The new environment occupies ~5.4 GiB; the source checkout ~136 MiB. About 313 GiB
+remained available on `/mnt/data` after setup.
+
+IC-Light source has Apache-2.0 licensing. Both pinned model cards specify
+**CreativeML OpenRAIL-M**; source licensing does not replace model-weight terms.
+The IC-Light Hub API omitted the licence field, so the lock records its pinned
+README YAML as the licence source.
+
+### Adapter behavior and compatibility findings
+
+Used `adapters/iclight_sd15_fc.py` directly. The upstream checkout is checked for
+provenance, but its Gradio app is not imported. The adapter implements the 8-channel
+UNet input extension, adds the FC offset weights, encodes the complete source
+image as a VAE latent condition, then executes two DDIM passes. The two pipelines
+share their UNet, VAE and scheduler. No background-removal preprocessing was added.
+
+| Parameter | Actual control |
+| --- | --- |
+| `ICLIGHT_ROOT`, `ICLIGHT_BASE_MODEL_PATH`, `ICLIGHT_MODEL_PATH` | Environment paths; harness verifies revisions/hashes |
+| `ICLIGHT_PORT`, `ICLIGHT_OUTPUT_DIR` | Environment; tested port 8002, outputs under experiment |
+| Bind address | Adapter hardcodes `127.0.0.1` |
+| Image path, prompt, negative prompt, seed | HTTP request fields |
+| Precision / device / scheduler | Hardcoded float16 / CUDA / DDIM |
+| Resolution | Source width/height rounded down to multiples of 8, minimum 8; no arbitrary resolution override |
+| `highres_scale` | Request field, but must equal **1.0** |
+| `num_inference_steps` | Request field, but must equal **25** |
+| `highres_steps` | Request field, but must equal **20** |
+| `highres_denoise` | Request field, restricted to **0.30** or **0.22**; original Global dispatch uses 0.22 for rain |
+| CFG / eta / images per request | Not exposed by adapter; pinned Diffusers defaults **7.5 / 0.0 / 1** |
+| Safety checker | Disabled by existing adapter (`safety_checker=None`) |
+| HTTP timeout | Existing client `ICLIGHT_API_TIMEOUT`, default/tested **300 s** |
+
+There is a subtle distinction between `highres_steps=20` and actual execution:
+the adapter passes `int(20 / strength)` to img2img (66 for 0.30, 90 for 0.22).
+The pinned Diffusers strength logic then executes **19** denoising timesteps in
+either case, after the 25-step first pass. `effective-sampling.json` records the
+actual scheduler timesteps. This existing rounding behavior was not corrected.
+
+Two setup/documentation issues were resolved without production-code changes:
+
+1. The adapter's `_required_path()` resolves symlinks before checking the FC
+   filename. A normal HF snapshot symlink resolves to a hash-named blob and fails
+   readiness. A **hard link** at `<project>/models/iclight_sd15_fc.safetensors`
+   exposes the exact same inode/bytes with the required basename. No weight copy,
+   conversion or adapter patch was needed. The initial failed probe is retained
+   as `initial-probe*`; subsequent local loading and filename/hash checks pass.
+2. `docs/API_CONTRACTS.md` showed 20 initial steps, which the adapter rejects.
+   Corrected that example to **25**; a real request with 20 returned HTTP 422.
+
+The adapter's source check only reports an unmatched commit as `None`; it does
+not itself enforce every provenance claim in the documentation. The smoke harness
+therefore verifies source HEAD and all downloaded hashes before starting it.
+The source is pinned and valid in every successful test.
+
+### HTTP validation and experimental protocol
+
+The existing two-service launcher always starts both generators, so it was not
+used. The smoke harness starts only the IC-Light adapter in its own environment,
+with a **300-second readiness deadline**, and terminates only its owned subprocess.
+It refuses an occupied port instead of killing another service. Service startup
+and inference set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` after download.
+The adapter itself does not read `.env`; the harness reads it and passes resolved
+paths into the child environment. Auto-start remains disabled for both generators.
+
+The independent probe validated:
+
+- `/health`: HTTP 200, `model_loaded=true`, `generator_ready=true`, correct source
+  commit and declared model revisions. A previous 200/error health response was
+  correctly treated as failure rather than readiness.
+- `/generate`: valid frozen prompt returned an existing RGB PNG via `result_path`;
+  invalid step count returned **422**, nonexistent input path returned **400**.
+- The first real probe generated a 960x536 image from a 960x540 source in **7.13 s**.
+  The full harness also exercised 1024x768 sources without resizing them smaller.
+- The unchanged `ICLightGenerator` writes a temporary JPEG at quality 95, sends
+  its shared filesystem path, reads the returned PNG and removes its temporary
+  JPEG. The harness verifies input existence during the request and cleanup
+  afterward; request JSON, input hash/encoding and responses are recorded.
+
+The main diagnostic run used three existing source images (one Bonn and two
+Freiburg scenes) and all five original Global conditions: overcast, fog, rain,
+snow, night. Fifteen unique candidates use seeds 1000–1014. Prompts are generated
+once by the existing `build_structured_prompt()` and
+`ensure_global_iclight_constraints()` rules, saved in `frozen-prompts.json`, then
+held fixed. The original `global_negative_prompt()` is used. No planner, scene
+eligibility restriction or reflection is applied to this diagnostic weather sweep.
+It is deliberately distinct from normal planner-selected Global execution.
+
+GPU residency is sequential: generate the frozen candidates, stop IC-Light,
+load real verification, release those models, run Qwen, unload Qwen, restart
+IC-Light for the live candidate, then stop it and verify. No OOM occurred and no
+precision, resolution, checkpoint or sampling change was needed. Concurrent
+residency of all three components was not tested or claimed infeasible.
+
+### Numerical results, repeatability and live integration
+
+The original Global policy remains **geometry >=0.78 AND diversity >=0.15**.
+Real CLIP and SuperPoint–LightGlue use the Phase 3 models/configuration. Matcher
+construction fails explicitly on error; no SIFT fallback was used.
+
+**6/15 unique frozen candidates passed (40%).** Every geometry score passed;
+all nine rejections were below the diversity threshold. Weather counts:
+
+| Condition | Accepted / tested |
+| --- | --- |
+| Overcast | 1/3 |
+| Fog | 2/3 |
+| Rain | 0/3 |
+| Snow | 2/3 |
+| Night | 1/3 |
+
+Representative results (the CSV includes all candidates):
+
+| Candidate | Geometry | Diversity | Result |
+| --- | ---: | ---: | --- |
+| Bonn overcast, seed 1000 | 0.9941 | 0.1572 | Accepted |
+| Bonn fog, seed 1001 | 0.9902 | 0.2996 | Accepted |
+| Bonn rain, seed 1002 | 0.9939 | 0.1379 | Rejected |
+| Freiburg open-road fog, seed 1006 | 0.9846 | 0.1443 | Rejected |
+| Freiburg tree-lined snow, seed 1013 | 0.9963 | 0.1616 | Accepted |
+| Live Qwen Global overcast, seed 4242 | 0.9958 | 0.1700 | Accepted |
+
+The repeat used exactly the same Bonn source, serialized JPEG bytes, frozen prompt,
+negative prompt, sampling settings and seed 1000 after the 15-candidate sweep.
+PNG hashes differed. Mean absolute RGB-channel difference was **0.1954/255**,
+maximum **18/255**, and **39.83%** of pixels differed in at least one channel.
+The repeat also passed (geometry 0.9949, diversity 0.1586). This measures small
+numerical variation; it does not establish bitwise determinism or its cause.
+No deterministic-kernel settings were changed to improve the result.
+
+The separate live test used `qwen3-vl:4b-instruct` through the Phase 2 client and
+its unchanged instructions. Qwen scored weather/occlusion 0.8/0.8; the unmodified
+scheduler selected **Global**, and the existing rules selected **overcast**.
+The harness called the original `plan_image()` → `_generate()` → `evaluate()`
+interfaces sequentially, with reflection disabled. It did not force a route,
+rewrite a prompt, or send Local/Dual requests to IC-Light. Raw Qwen responses and
+the full decision are retained. The live record is explicitly `frozen_prompt=false`.
+This validates the real component chain, not a full `run.py` dataset job or
+its manifest/resume machinery. Those orchestration features were not retested here.
+
+Main-run output images retain the service's PNG bytes and dimensions. Acceptance
+and rejection directories are hard links to those originals, not recompressed
+copies. The harness does not perform `run_path()`'s final resize/JPEG serialization;
+it verifies the raw generator candidate, as that method does before saving its
+final output. Main evidence contains 17 candidates (15 unique + repeat + live),
+plus the separate initial successful service probe.
+
+### Resource measurements and observed limits
+
+| Measurement | Observed value |
+| --- | --- |
+| Adapter process start to readiness | 5.04 s initial main run; 5.05 s restart; earlier probe 6.05 s |
+| 960x536 generation | 6.75–7.00 s for the five unique candidates |
+| 1024x768 generation | 10.94–11.09 s |
+| Warm generation median, mixed resolutions | 10.99 s (first generation excluded) |
+| Verification median | 0.101 s; first verification 0.572 s |
+| Verifier model initialization | 1.89 s first load, 0.66 s reload |
+| Peak sampled total GPU memory | **6198 MiB** during frozen generation |
+| Peak sampled system RAM used | **19748 MiB**; baseline 13133 MiB |
+
+Readiness includes imports, model loading and health polling; weights/OS caches
+were already warm. The sampler polls at ~0.5 s plus query overhead. GPU and RAM
+figures are observed system-wide peaks, not exact/model-only maxima. The initial
+GPU baseline was 172 MiB; CUDA execution follows the unchanged adapter's explicit
+CUDA placement. OpenCV verification includes CPU work. Per-stage summaries and
+raw samples are in `final-checks.json` and `run-01/resources.jsonl`.
+
+Important baseline limitations were retained:
+
+- **Prompt truncation:** SD1.5's CLIP tokenizer accepts 77 tokens. Existing positive
+  prompts were overcast 70, fog 73, rain **105**, snow **97**, night **88**; the
+  negative prompt had 74. Diffusers truncated rain/snow/night tails, including
+  some preservation/forbidden-change clauses. Exact dropped text and service
+  warnings are saved. Prompts were not shortened or reweighted.
+- The parameter named `highres_steps=20` produces 19 effective img2img steps,
+  as described above; this was preserved rather than silently adjusted.
+- Visual inspection shows variable weather fidelity: rain often resembles
+  overcast lighting, several night outputs remain bright, and some outputs
+  become strongly desaturated or have stylized skies. Passing two numerical
+  thresholds is not validation of weather semantics or every facade detail.
+- The 40% figure comes from three deliberately selected scenes and one seed per
+  condition. It is not a dataset-level reproduction result. No threshold tuning
+  or selection rerun was used to increase it.
+
+All **16 existing unit tests passed**. `pip check` passed in **both environments**.
+All 71 reproduction-environment versions were preserved. Source/input/output
+hash checks passed. The adapter was stopped after testing; Ollama had no resident
+models left, and no Ollama model files were removed. The checkpoint hard-link
+workaround is configuration/storage-only, so no production compatibility patch
+or additional production regression test was needed.
+
+### Repeat the run or provision this environment
+
+Existing installation, from the repository root in Bash:
+
+```bash
+source configs/reproduction.env.sh
+"$ADAPTVPR_REPRO_ENV/bin/python" scripts/phase4_smoke.py \
+  --sources "$ADAPTVPR_PROJECT_ROOT/experiments/phase4-iclight/sources.json" \
+  --output "$ADAPTVPR_PROJECT_ROOT/experiments/phase4-iclight/run-repeat"
+```
+
+Use a new output directory. A custom source manifest is a JSON list of
+`{"id":"scene_name","path":"/existing/image.jpg"}` entries; relative paths
+resolve beside the manifest. Three sources produce 15 unique frozen candidates,
+one repeat and one live attempt. `--skip-live-planner` explicitly limits the run
+to frozen diagnostics; `--iclight-python` overrides the isolated interpreter.
+Readiness has a finite configurable timeout. The script owns and stops its
+IC-Light subprocesses, unloads resident Ollama models from memory, and never
+installs packages or downloads models. Main-source dimensions are preserved
+apart from the adapter's required multiple-of-eight rounding.
+
+For a **new** environment only (do not recreate the existing prefix):
+
+```bash
+source configs/reproduction.env.sh
+ic_env="$ADAPTVPR_PROJECT_ROOT/environments/adaptvpr-iclight"
+conda create --prefix "$ic_env" --override-channels -c defaults python=3.10.22 pip=26.2.2 -y
+pins=configs/reproduction-phase4-iclight-linux-x86_64-py310.constraints.txt
+# Optional offline reuse, when the validated wheel links exist:
+"$ic_env/bin/python" -m pip install --no-index --no-deps -c "$pins" \
+  "$ADAPTVPR_PROJECT_ROOT"/cache/reused-wheels/nvidia*.whl
+"$ic_env/bin/python" -m pip install -c "$pins" torch==2.6.0+cu124 \
+  --index-url https://download.pytorch.org/whl/cu124
+"$ic_env/bin/python" -m pip install -r "$pins"
+"$ic_env/bin/python" -m pip check
+# New checkout only:
+# git clone https://github.com/lllyasviel/IC-Light.git "$ADAPTVPR_PROJECT_ROOT/external/IC-Light"
+# git -C "$ADAPTVPR_PROJECT_ROOT/external/IC-Light" checkout bcf3f29ca85be8a4686215f477b546f5030be8b7
+```
+
+Download only the locked model files using the existing reproduction environment:
+
+```bash
+"$ADAPTVPR_REPRO_ENV/bin/python" - <<'PY'
+import json, os
+from pathlib import Path
+from huggingface_hub import snapshot_download
+project = Path(os.environ['ADAPTVPR_PROJECT_ROOT'])
+lock = json.loads(Path('configs/reproduction-phase4-models.json').read_text())
+for model in lock['models']:
+    snapshot = Path(snapshot_download(model['id'], revision=model['revision'],
+                     allow_patterns=[f['path'] for f in model['files']]))
+    alias = project / 'models' / ('stable-diffusion-v1-5' if model['key'] == 'sd15' else 'ic-light')
+    if not alias.exists():
+        alias.symlink_to(snapshot, target_is_directory=True)
+    if model['key'] == 'iclight':
+        named = project / 'models/iclight_sd15_fc.safetensors'
+        if not named.exists():
+            os.link((snapshot / named.name).resolve(), named)
+PY
+```
+
+Local `.env` values (preserve all Phase 2/3 settings):
+
+```dotenv
+ICLIGHT_ROOT=../external/IC-Light
+ICLIGHT_BASE_MODEL_PATH=../models/stable-diffusion-v1-5
+ICLIGHT_MODEL_PATH=../models/iclight_sd15_fc.safetensors
+ICLIGHT_API_URL=http://127.0.0.1:8002/generate
+ICLIGHT_AUTO_START=0
+LIGHTX2V_AUTO_START=0
+```
+
+Evidence includes model/environment installation reports, conda explicit spec,
+wheel reuse and hard-link records, both service probes, original/failed probe
+logs, `runtime-contract.json`, `effective-sampling.json`, `prompt-tokenization.json`,
+tests/pip logs, preservation checks, and per-run service logs, frozen prompts,
+HTTP exchanges, live planner responses, numerical CSV/JSONL, PNG outputs,
+comparison panels (including rejections), reproducibility and resource records.
+
+No blocker remains for the tested **sequential laptop Global path**. Concurrent
+all-model residency, full real CLI dataset runs, LightX2V Local/Dual generation,
+real reflection repair and ARM64/HPC deployment remain unvalidated. The isolated
+CUDA wheel lock is Linux x86-64 specific.
