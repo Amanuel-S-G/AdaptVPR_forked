@@ -378,3 +378,282 @@ There is no transport or laptop-capacity blocker for this planner. Strict schema
 reliability and semantic quality remain open findings. Real generation,
 verification, full reflection repair, the official ten-image demo and Arrhenius
 ARM64 execution remain unvalidated and require later phases.
+
+## Phase 3: independent real verification
+
+Validated 2026-12-11 on `reproduction`, baseline
+`c23309d791e339131b924f7abfee53f2cabd14a9`. Production Python code, score formulas,
+thresholds, planner, scheduler and prompts are unchanged. No commits or pushes.
+Evidence: `<project>/experiments/phase3-verification/run-01` (15 pairs, exit 0).
+
+### Dependencies and model provenance
+
+The latest inspected VisMatch commit (`f931d505675658e7511ea36d79e1e492f456dc61`)
+requires Python >=3.11 and Kornia >=0.9.2. Instead, the existing Python 3.10
+baseline uses **VisMatch v1.5.0**, commit
+`91f6f967821fc150750ef1601d37bc9c17645393`, in `<project>/external/vismatch`.
+Only its LightGlue submodule was initialized, at
+`eb42fee2d71449efb0aa5c10549752b5d75384d8`.
+
+This is a **source installation through `VISMATCH_ROOT`**, matching AdaptVPR's
+local-import interface; it is not a full pip installation of all VisMatch
+backends. The upstream aggregate requirements include many unrelated matchers.
+Only the SuperPoint–LightGlue runtime and plotting dependencies were installed;
+other VisMatch backends are not promised to work. Neither external checkout was
+patched. VisMatch itself is therefore absent from `pip list`; its Git commit is
+recorded separately. No compatibility fix or new production regression test was
+needed. Real identity/ratio/repeated-score assertions live in the smoke script.
+
+All **56 existing core distributions retained their exact versions**. Fifteen
+additions are pinned in
+[`configs/reproduction-phase3-linux-x86_64-py310.constraints.txt`](../configs/reproduction-phase3-linux-x86_64-py310.constraints.txt):
+
+- Runtime: torchvision **0.21.0+cu124** (matching torch 2.6.0+cu124),
+  opencv-python **4.11.0.86**, Kornia **0.8.2**, kornia_rs **0.2.0**,
+  SciPy **1.15.3**, yacs **0.1.8**.
+- Plots/transitive dependencies: matplotlib **3.10.7**, contourpy **1.3.2**,
+  cycler **0.12.1**, fonttools **4.65.0**, kiwisolver **1.5.1**,
+  pyparsing **3.3.3**, python-dateutil **3.0.0**, six **1.17.0**, tzdata **2026.6**.
+
+OpenCV 4.11 keeps compatibility with the pinned NumPy 1.26.4; newer OpenCV builds
+may require NumPy 2. Kornia 0.8.2 satisfies this VisMatch revision's <0.8.3 bound.
+The pinned CUDA torchvision wheel avoids a torch/torchvision binary mismatch.
+No adapter, IC-Light or LightX2V dependencies were installed.
+
+Model identities and SHA-256 hashes are in the portable
+[`configs/reproduction-phase3-models.json`](../configs/reproduction-phase3-models.json)
+lock; local paths and download evidence are in `models.json` under the evidence root.
+
+| Model | Exact identity | Weight bytes |
+| --- | --- | ---: |
+| CLIP | `openai/clip-vit-base-patch32`, revision `3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268`, `pytorch_model.bin` | 605,247,071 |
+| SuperPoint | cvg/LightGlue release `v0.1_arxiv`, `superpoint_v1.pth` | 5,206,086 |
+| LightGlue | same release, `superpoint_lightglue.pth`; cache filename `superpoint_lightglue_v0-1_arxiv.pth` | 47,500,279 |
+
+Combined weight storage is **657,953,436 bytes (~627.5 MiB)**, plus small
+configuration/tokenizer files. CLIP lives in the project HF cache, with
+`<project>/models/clip-vit-base-patch32` a symlink to its exact snapshot;
+matcher weights live in `<project>/cache/torch/hub/checkpoints`. No duplicate
+model copies were created. Inspected shared caches contained LAION CLIP but no
+matching OpenAI CLIP/SuperPoint/LightGlue weights, so these were downloaded.
+VisMatch's small HF metadata repository was cached separately at revision
+`9e107aab029f416f0683a70f5ef27d806a6a960f`; it is not a second matcher checkpoint.
+
+Existing external licences still apply: VisMatch is BSD-3-Clause, LightGlue is
+Apache-2.0, and the SuperPoint source includes its separate Magic Leap notice.
+The OpenAI CLIP repository/model documentation applies to CLIP. AdaptVPR's licence
+does not replace those terms; files remain in their original external locations.
+
+Local `.env` now uses portable, repository-relative paths:
+
+```dotenv
+VISMATCH_ROOT=../external/vismatch
+ADAPTVPR_CLIP_MODEL_NAME=../models/clip-vit-base-patch32
+ADAPTVPR_CLIP_LOCAL_FILES_ONLY=1
+ADAPTVPR_MATCHER_NAME=superpoint-lightglue
+```
+
+### Exact computation and configuration
+
+The smoke script calls the **existing evaluator methods**, with no synthetic
+scores. It initializes `vismatch.get_matcher("superpoint-lightglue", device=device,
+max_num_keypoints=2048)` directly and injects that instance into the evaluator.
+This uses the production loader's arguments while avoiding its SIFT fallback
+branch. It verifies wrapper/extractor/matcher classes as `SuperpointLightGlue`,
+`SuperPoint`, and `LightGlue`. Missing weights, unexpected source revisions,
+tracked external edits, class mismatches and inference errors fail validation.
+
+- Appearance: Transformers `CLIPModel` + original **slow `CLIPImageProcessor`**,
+  resize/center crop to 224, 512-dimensional image projection, float32 normalized
+  embeddings. `s_div = clip(1 - cosine_similarity, 0, 1)`. The existing
+  single-reference cache remains active. CLIP loads with `local_files_only=True`.
+- Geometry: source/candidate are re-encoded as RGB JPEG quality **95**, then
+  VisMatch resizes each to **512 x 512** (including aspect-ratio distortion).
+  Its SuperPoint extraction internally resizes to **1024**, then maps keypoints
+  back to the 512 coordinate frame. These upstream defaults were preserved.
+- SuperPoint: max 2048 keypoints, descriptor dimension 256, NMS radius 4,
+  detection threshold 0.0005, border removal 4.
+- LightGlue: 9 layers, 4 heads, filter threshold 0.1, `depth_confidence=-1`,
+  `width_confidence=-1` (no early stopping/pruning), `flash=True`, `mp=False`.
+  No separate FlashAttention package was installed; PyTorch SDPA is available.
+- Geometry estimation: OpenCV **homography**, `USAC_MAGSAC`, reprojection threshold
+  **3 pixels** in the 512 coordinate frame, max iterations **2000**, confidence
+  **0.995**. `s_geo = clip(num_inliers / tentative_matches, 0, 1)`; zero matches
+  yields zero. This is not a fundamental-matrix estimator or a coverage score.
+- CLIP, SuperPoint and LightGlue parameters were on **cuda:0**. OpenCV homography
+  estimation, JPEG encoding and file operations are CPU work.
+
+All existing route policies were exercised through `evaluate()` with real
+inference, including the exception; both inequalities are inclusive:
+
+| Policy | Minimum geometry | Minimum diversity |
+| --- | ---: | ---: |
+| Global | 0.78 | 0.15 |
+| Local | 0.82 | 0.09 |
+| Dual | 0.72 | 0.20 |
+| Dual with rain/rainy_night + vehicle | 0.72 | 0.12 |
+
+The rain+vehicle entry is a **counterfactual policy probe**, not a claim that the
+candidate contains rain or a vehicle. No new criteria were introduced.
+
+### Controlled results and limitations
+
+Fifteen pairs used existing Bonn/Freiburg street images and one aligned Nordland
+location across summer/fall/spring/winter. The natural seasonal pairs use matching
+location filenames, not pixel registration. Viewpoint/condition pairs use the
+local datasets' zero-based ground truth and sorted filenames; pair IDs and GT
+indices are in `pairs.json`. Original dataset files were never written.
+
+Artificial diagnostics are recorded explicitly: brightness x1.5, contrast x1.7,
+gamma 2.8 with RGB scales (0.55,0.65,0.9), white fog blend alpha 0.65, and dark
+rectangles covering approximately 15% / 45% of image area. These are test inputs,
+not real weather, realistic occluders, or generator outputs.
+
+| Pair | Inliers / matches | Geometry | Diversity | Passing score policies |
+| --- | ---: | ---: | ---: | --- |
+| Identical street | 1985/1985 | 1.0000 | 0.0000 | None |
+| Brightness | 1748/1748 | 1.0000 | 0.0289 | None |
+| Contrast | 1570/1571 | 0.9994 | 0.0408 | None |
+| Strong artificial illumination | 1401/1401 | 1.0000 | 0.2294 | All |
+| Artificial fog | 1588/1588 | 1.0000 | 0.1191 | Local |
+| Partial artificial occlusion | 1511/1511 | 1.0000 | 0.1728 | Global, Local, Dual rain+vehicle |
+| Large artificial occlusion | 995/998 | 0.9970 | 0.5304 | All |
+| Summer–fall | 212/386 | 0.5492 | 0.0378 | None |
+| Summer–spring | 334/485 | 0.6887 | 0.0518 | None |
+| Summer–winter | 170/282 | 0.6028 | 0.1222 | None |
+| Bonn viewpoint/day–evening | 303/597 | 0.5075 | 0.1741 | None |
+| Freiburg viewpoint/lighting | 30/134 | 0.2239 | 0.1671 | None |
+| Different cities | 9/43 | 0.2093 | 0.3087 | None |
+| Railway versus street | 10/18 | 0.5556 | 0.4646 | None |
+
+A second identical control (railway) also returned 1.0/0.0, with 2040/2040
+inliers. All 15 pairs completed without errors. Repeating real inference for the
+four policy entries preserved each pair's scores within 1e-6.
+
+Observed limitations, without changing the method:
+
+1. **Large invalid masks can pass both metrics.** The mask removes many features,
+   but the remaining 995/998 correspondences still agree; the denominator does
+   not penalize lost coverage. CLIP sees a large change and the policy has only a
+   minimum diversity threshold. This does not establish a valid training sample.
+2. **Scores do not identify the intended edit.** Fog passes the Local numeric
+   policy even though Local forbids weather changes. Prompt semantics and
+   reflection gates are outside this independent two-score test.
+3. **Same place is not the same viewpoint.** All sampled natural seasonal and
+   cross-traversal pairs failed geometry. Visual inspection confirms alignment,
+   viewpoint, lighting, occlusion and non-planar scene differences; a single
+   homography need not fit these. These are robustness diagnostics, not proof
+   of erroneous rejection under a fixed-viewpoint augmentation policy.
+4. **Inlier ratios need their counts for interpretation.** The unrelated railway/
+   street pair scored 0.556 from only 18 tentative matches. It was rejected, but
+   the ratio alone exaggerates the strength of the evidence. No minimum-match
+   rule was added.
+5. The sample is deliberately small; no calibration, dataset-level acceptance
+   rate, or improvement to the original methodology is claimed.
+
+### Performance, tests and artifacts
+
+With models already on local disk, CLIP initialization took **1.12 s** and matcher
+initialization **0.145 s**; the first combined verification took **0.340 s**.
+An earlier first CLIP load took 2.90 s. These exclude download time and vary with
+OS caches. Sixty warmed route evaluations had median **76.9 ms/pair**, range
+**67.7–146.1 ms**, including geometry, appearance and policy. They reuse the
+existing reference-feature cache; this is serial warm throughput, not a cold
+batch benchmark. Diagnostic hooks copy match coordinates and previews to CPU,
+so timings include that observation overhead; plotting is outside timed calls.
+
+Peak observed system-wide GPU usage was **1696 MiB**, versus 172 MiB baseline.
+PyTorch peak allocated/reserved memory was **1174/1228 MiB** during paired tests.
+Peak system RAM used (`MemTotal - MemAvailable`) was **15019 MiB**, versus
+13684 MiB baseline. Sampling interval was ~0.5 s plus query overhead, so these
+are observed peaks, not exact maxima or model-only memory. Ollama `/api/ps` was
+empty before testing; no Ollama model needed unloading, and none was removed.
+
+All **16 existing unit tests passed**, and **`pip check` passed**. All 56 core pins
+and 15 additional pins match installed metadata. No compatibility patch was
+needed. The initial local probe emitted a harmless VisMatch metadata-cache
+warning; caching the tiny HF metadata repo's `main` reference resolved it before
+the full run. Transformers emitted its existing slow-processor notice, and
+Matplotlib clipped two previews' ~1e-7 floating overshoot for display only.
+Neither affected scoring or required a source edit.
+
+Artifacts under the evidence root:
+
+- `run-01/results.csv` and `results.jsonl`: scores, keypoints, tentative matches,
+  inliers, actual matcher, each policy's geometry/diversity/pass flags and timings.
+- `run-01/geometry-appearance.{png,svg,pdf}`: three route threshold panels,
+  including the relaxed Dual line; labels correspond to CSV row numbers.
+- `run-01/pairs-{01,06,11}.jpg`: source/candidate panels; `correspondences/*.png`:
+  all 15 pairs, with green inliers/red outliers and at most 100 displayed matches.
+  Visualization subsampling does not change score computation.
+- `run-01/match-arrays/*.npz`: all keypoints, matches, inliers and homographies;
+  `diagnostic-inputs/*.png`: artificial inputs; `metadata.json`, `summary.json`,
+  `resources.jsonl`: configuration, timings and resource evidence.
+- Dependency resolution/install reports, `models.json`, source/input manifests,
+  `unit-tests.log`, `pip-check.log`, `packages.json` and `final-checks.json`.
+
+### Repeat the validation or provision the selected backend
+
+Run from the repository root in Bash. Existing installations need only the
+helper and smoke commands; installation commands below are for a new machine.
+The existing helper keeps all caches and temporary JPEGs under the project.
+
+```bash
+source configs/reproduction.env.sh
+python_bin="$ADAPTVPR_REPRO_ENV/bin/python"
+test "$(git branch --show-current)" = reproduction
+core=configs/reproduction-linux-x86_64-py310.constraints.txt
+extra=configs/reproduction-phase3-linux-x86_64-py310.constraints.txt
+
+# New installation only:
+# git clone https://github.com/gmberton/vismatch.git "$ADAPTVPR_PROJECT_ROOT/external/vismatch"
+# git -C "$ADAPTVPR_PROJECT_ROOT/external/vismatch" checkout 91f6f967821fc150750ef1601d37bc9c17645393
+# git -C "$ADAPTVPR_PROJECT_ROOT/external/vismatch" submodule update --init vismatch/third_party/LightGlue
+# "$python_bin" -m pip install -c "$core" torchvision==0.21.0+cu124 --no-deps \
+#   --index-url https://download.pytorch.org/whl/cu124
+# "$python_bin" -m pip install -c "$core" -r "$extra"
+
+# Ollama must have no resident model; `ollama stop MODEL` unloads memory only.
+ollama ps
+"$python_bin" scripts/phase3_smoke.py \
+  --pairs "$ADAPTVPR_PROJECT_ROOT/experiments/phase3-verification/pairs.json" \
+  --models-manifest configs/reproduction-phase3-models.json \
+  --output "$ADAPTVPR_PROJECT_ROOT/experiments/phase3-verification/run-repeat"
+"$python_bin" -m unittest discover -s tests -p 'test_*.py' -v
+"$python_bin" -m pip check
+```
+
+For checkpoint provisioning on a new machine, run this once after the helper;
+it uses the tracked model lock and standard caches, and does not download datasets:
+
+```bash
+"$python_bin" - <<'PY'
+import json, os
+from pathlib import Path
+from huggingface_hub import snapshot_download
+import torch
+lock = json.loads(Path('configs/reproduction-phase3-models.json').read_text())
+c = lock['clip']
+snapshot = snapshot_download(c['id'], revision=c['revision'],
+                             allow_patterns=[f['name'] for f in c['files']])
+alias = Path(os.environ['ADAPTVPR_PROJECT_ROOT']) / 'models/clip-vit-base-patch32'
+if not alias.exists():
+    alias.symlink_to(snapshot, target_is_directory=True)
+for weight in lock['matcher_weights']:
+    torch.hub.load_state_dict_from_url(weight['url'], file_name=weight['path'],
+                                      map_location='cpu', weights_only=True)
+# Metadata-only upstream access; optional for computation, avoids offline warning.
+snapshot_download('vismatch/superpoint-lightglue', allow_patterns=['README.md', '.gitattributes'])
+PY
+```
+
+Supply your own pair manifest if the shared datasets are unavailable. Each row
+needs `id`, `reference`, `kind`, and either `candidate` or `transform`; paths may
+be relative to the manifest. Copy the existing manifest's transform schema for
+diagnostics. Use a new output directory each time. Model/source hashes are
+checked before inference, and both HF and Transformers are set offline during
+validation. The smoke script reuses the Phase 2 resource monitor.
+
+There is no remaining blocker for independent laptop verification. Full
+real-generation integration, reflection repair and ARM64/HPC deployment remain
+unvalidated. The selected x86-64 wheels are not an Arrhenius environment lock.
