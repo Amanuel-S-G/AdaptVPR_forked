@@ -987,3 +987,25 @@ No blocker remains for the tested **sequential laptop Global path**. Concurrent
 all-model residency, full real CLI dataset runs, LightX2V Local/Dual generation,
 real reflection repair and ARM64/HPC deployment remain unvalidated. The isolated
 CUDA wheel lock is Linux x86-64 specific.
+
+## HPC handover: next deployment task
+
+Phases 1–4 are complete: the isolated environment and mock baseline, real Qwen
+planner, independent real verification, and sequential real IC-Light Global
+path have been validated. Results and repeat commands remain in the sections
+above; the existing Linux x86-64 environment locks are not ARM64 deployment locks.
+
+Phase 5A preparation is recorded in [PHASE5A_FINDINGS.md](PHASE5A_FINDINGS.md),
+including exact LightX2V/model pins, proposed commands and resource estimates.
+No LightX2V installation or Arrhenius inference has been validated. Real Local/Dual
+generation, full real dataset runs and reflection repair remain outstanding.
+
+The next task is to provision and validate the pinned LightX2V adapter on one
+Arrhenius GPU using a native ARM64 Apptainer environment. First confirm the node's
+GPU memory and driver, resolve the ARM64 `decord` dependency, and record a tested
+container/dependency lock. Then validate imports and readiness before one real
+image-edit request, preserving the original generation settings. Co-locate the
+client and service with identical shared paths; HTTP tunneling alone does not
+transfer their image files. Record measured memory, latency and output evidence
+before expanding to Local/Dual integration. The Phase 5A commands and capacity
+estimates are provisional, not a tested deployment recipe.
