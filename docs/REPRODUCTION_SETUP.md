@@ -1138,3 +1138,218 @@ Flash pairs and raw outputs are in `$F/generated/phase5c/6671735`. Apptainer
 logged a squashfuse timeout and bus error during teardown after both outputs
 were saved and the adapter shut down. Slurm completed with exit 0.
 All 16 repository unit tests passed.
+
+## Phase 6A: core, verification, IC-Light and planner on Arrhenius
+
+The Phase 5B.2 SIF supplies Python 3.12.3, PyTorch 2.7.0a0, CUDA 12.8,
+Transformers 4.57.6, Diffusers 0.36.0 and the matching TorchVision.
+The job creates a small system-site-packages venv at
+`$P/environments/phase6a-arm64` inside that image. Install only the entries in
+`configs/reproduction-phase6a-arm64.requirements.txt`, selected from the
+Phase 1/3 locks. Use the venv through the same SIF that created it.
+IC-Light uses the SIF's Diffusers 0.36.0 and Accelerate 1.16.0, versus
+0.32.2 and 1.2.1 on the laptop. The adapter still uses FP16 and DDIM.
+
+Resolve the locked Hub paths at their exact commits and verify SHA-256 using
+`configs/reproduction-phase3-models.json` and
+`configs/reproduction-phase4-models.json`. Store the selected snapshots
+under `$P/models/{clip-vit-base-patch32,stable-diffusion-v1-5,ic-light}`,
+and the two matcher release files under `$P/models/torch/hub/checkpoints`
+with their locked filenames. Use the VisMatch, LightGlue and IC-Light source
+commits from Phases 3 and 4. Acquisition evidence is in `$P/experiments/phase6a`.
+
+Extract the official Ollama 0.40.16 Linux ARM64 tarball under
+`$P/external/ollama-0.40.16`. Use `OLLAMA_MODELS=$P/models/ollama` and the
+`qwen3-vl:4b-instruct` manifest whose SHA-256 is
+`84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318`.
+Its content-addressed blobs match the laptop's Q4_K_M model, so the
+backend, weights, quantization and OpenAI-compatible API are shared.
+
+With `P` and `F` set as above, stage the wheels and submit from the repository:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+python -m pip download --only-binary=:all: --no-deps --python-version 3.12 \
+  --implementation cp --abi cp312 --platform manylinux2014_aarch64 \
+  --platform manylinux_2_28_aarch64 --dest "$F/cache/phase6a/wheels" \
+  -r configs/reproduction-phase6a-arm64.requirements.txt
+mkdir -p "$P/experiments/phase6a"
+sbatch --output="$P/experiments/phase6a/slurm-%j.log" scripts/phase6a.sbatch
+```
+
+The job runs the verifier, IC-Light and planner sequentially with one existing
+Phase 5C pair. Set `ADAPTVPR_PHASE6A_PAIR` to a directory with `local-source.jpg`
+and `local-generated.png` to validate a different existing pair.
+
+GH200 job 6763615 completed with exit 0 on 2026-12-15. The added venv was
+43 MiB and `pip check` passed. The core CLI loaded and its planning-only
+agent used the real OpenAI-compatible client. Strict CUDA verification on
+the existing Phase 5C Local pair returned 1,239 inliers from 1,240 matches
+(`s_geo=0.99919`, `s_div=0.07922`). SuperPoint and LightGlue both executed
+on CUDA, and CLIP used the reference slow image processor. The offline
+VisMatch metadata lookup warned about its optional Hub snapshot.
+
+The FP16 IC-Light adapter returned a 960×536 PNG in 2.23 s for the frozen
+Global overcast request. Ollama served one real image request in 85.15 s
+including model initialization and returned schema-valid JSON. The core
+agent selected Global without invoking a generator. Ollama used CUDA 13
+with all 37 layers on the GH200. Its auto-selected 262,144-token context
+used 43.09 GB of VRAM, compared with the laptop's 4,096-token context.
+The resident digest and Q4_K_M quantization matched the laptop lock.
+
+The job evidence, full package snapshot and component results are under
+`$P/experiments/phase6a/6763615`. The IC-Light output is under
+`$F/generated/phase6a/6763615`. All 16 repository unit tests passed.
+
+## Phase 6B: real pipeline integration on Arrhenius
+
+From the repository, with the established Disk and Flash roots:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+mkdir -p "$P/experiments/phase6b"
+sbatch --output="$P/experiments/phase6b/slurm-%j.log" scripts/phase6b.sbatch
+```
+
+The job reuses the Phase 5B.2 SIF, Phase 6A venv and locked checkpoints.
+It starts the two adapters and local Ollama in one allocation. Set the
+server's `OLLAMA_CONTEXT_LENGTH=4096` and check its actual context, digest and
+VRAM via `/api/ps` after the genuine planner request.
+
+One production `SceneAugmentAgent.run_path` instance runs the live request
+first, then three frozen entries (Bonn fog Global, Bonn vehicle Local,
+Freiburg rain + vehicle Dual). The live request reuses the Bonn Local
+source without passing a route or prompt. The Local and Dual prompt strings
+come from Phase 5C. The Global prompt uses the original Global guard.
+Production derives generation seeds from the run seed and sample ID and
+records the actual seeds in `reflection_rounds`. Mock and reflection are
+disabled. The verifier is initialized with strict CUDA SuperPoint–LightGlue
+as in Phase 6A, bypassing its fallback loader. The production record and
+accepted-manifest writers operate on Disk evidence while images are on Flash.
+
+Job 6764362 completed with exit 0 on 2026-12-15. Ollama reported the
+locked model at 4,096 tokens, fully resident on the GPU at 3,571,890,257
+bytes. One schema-valid live request selected Local. LightX2V loaded once
+(974.43 s) and handled three requests. IC-Light and the CUDA verifier also
+loaded once. The existing matcher metadata lookup warning was non-blocking.
+
+| Sample | Route | Generation (s) | s_geo | s_div | Accepted |
+| --- | --- | ---: | ---: | ---: | --- |
+| Live | Local | 10.41 | 0.99503 | 0.05814 | No |
+| Frozen Bonn fog | Global | 2.45 | 0.99600 | 0.07926 | No |
+| Frozen Bonn vehicle | Local | 4.03 | 0.98087 | 0.05447 | No |
+| Frozen Freiburg rain + vehicle | Dual | 4.22 | 0.92910 | 0.27810 | Yes |
+
+All four images decoded at source resolution and the acceptance decisions
+matched the production thresholds. The accepted manifest contained the
+Dual image only. Peak sampled GPU usage was 33,233 MiB. Peak summed host
+RSS across the pipeline process tree was 75.65 GiB. Three rejections were
+due to diversity scores. There were no integration or teardown errors.
+
+Records, the accepted manifest, planner response and memory trace are in
+`$P/experiments/phase6b/6764362`. Images are in `$F/generated/phase6b/6764362`.
+All 16 repository unit tests passed.
+
+## Phase 6C: original reflection and regeneration on Arrhenius
+
+From the repository, using the Phase 6B Disk and Flash roots:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+mkdir -p "$P/experiments/phase6c"
+sbatch --job-name=adaptvpr-phase6c --output="$P/experiments/phase6c/slurm-%j.log" \
+  scripts/phase6b.sbatch phase6c
+```
+
+The previous allocation was complete, so this run reused its configuration
+in one new allocation. It starts LightX2V and Ollama at the Phase 6B settings,
+and initializes the strict CUDA verifier once. IC-Light is unused by
+Local/Dual reflection. Both rejected Local round-one JPEGs, their exact
+prompts, original seeds and recorded scores are reused from job 6764362.
+A bounded screen of at most three production Dual candidates supplies one
+new round one. The production controller processes each rejection with up
+to three regenerations and independently sampled, recorded reflection seeds.
+
+The evidence records the two ordered image payload hashes from each actual
+rewrite request, and the original-source JPEG hash from each generation
+request. The CSV includes all timings and decisions. The JSON traces retain
+the VLM replies, diagnostic feedback and original rewrite contracts. Reused
+round-one timings are from Phase 6B. The CSV and traces are on Disk, and
+the round images and comparison panels are on Flash.
+
+Job 6769538 completed in 20:04 with exit 0. Its first Dual screen candidate
+(Freiburg overcast + vehicle, seed 433226888) was rejected at
+`s_geo=0.99883`, `s_div=0.16339`. The two Local cases exhausted their
+three reflections. Their best diversities were 0.05814 (live, initial) and
+0.08205 (frozen, round 4) against 0.09. Dual passed on reflection 3
+(overall round 4, seed 437118558) at `s_geo=0.9897`, `s_div=0.24883`.
+Acceptance occurred at the retry limit, so an earlier acceptance exit was
+not exercised.
+
+All nine rewrite HTTP requests carried the original image followed by the
+failed candidate. All nine regeneration requests carried the unchanged
+original-source JPEG. Ollama truncated the second Dual rewrite at the
+4,096-token context limit. Its partial JSON triggered the production
+round-contract handling. That regeneration was rejected, and the next
+rewrite parsed and passed. No mock or SIFT fallback was used. Peak sampled
+VRAM was 34,707 MiB and peak summed host RSS was 81.75 GiB. No teardown
+errors were reported.
+
+The twelve-round CSV, traces and results are in
+`$P/experiments/phase6c/6769538`. Comparison panels and round JPEGs are under
+`$F/generated/phase6c/6769538/{live,frozen-local,dual}`. All 16 unit tests passed.
+
+## Phase 6D: original ten-image Quick Demo on Arrhenius
+
+The original README invokes `tests/run_demo_10.py --gsvcities-root ROOT
+--output OUTPUT`. Its unchanged `tests/demo_10.csv` lists ten Bangkok sources,
+all available under the existing OpenVPRLab GSV-Cities root. The original
+`tests/output/demo_*.png` files illustrate source/generated and reflection
+progressions. The executable wrapper requires ten generated records and
+coverage of Global, Local and Dual. Its defaults use automatic Qwen planning,
+seed 0, and up to three reflections for Local/Dual.
+
+From the repository, using the existing Phase 6B paths:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+mkdir -p "$P/experiments/phase6d"
+sbatch --job-name=adaptvpr-phase6d --output="$P/experiments/phase6d/slurm-%j.log" \
+  scripts/phase6b.sbatch phase6d
+```
+
+The phase uses the wrapper's original input staging and passes its original
+arguments to `run.py`. The timing observer attaches the strict CUDA matcher
+before generation, then records production planning, generation and
+reflection times. Ollama runs at 4,096 tokens. The existing services and
+verifier remain resident across the ten requests. The phase preserves the
+wrapper's validation result even if the automatic planner selects Skip.
+Acceptance rates use generated samples as the denominator, both before
+and after reflection. Persistent records and the accepted manifest are on
+Disk, and the original demo output tree and comparison panel are on Flash.
+
+Job 6770746 processed all ten exact sources in 19:33 without substitutions.
+Qwen marked demo rows 1, 5, 8 and 9 as bad images, so the production planner
+skipped them. Three raw skip reasons repeated the schema placeholder. The
+original demo command returned status 1 from `--require-generated` because
+six of ten inputs generated. The reporting job exited 0 after saving the
+outcome and the original command's status. All three generation routes ran.
+
+| Route | Generated | Before reflection | After reflection |
+| --- | ---: | ---: | ---: |
+| Global | 2 | 1/2 (50%) | 1/2 (50%) |
+| Local | 2 | 2/2 (100%) | 2/2 (100%) |
+| Dual | 2 | 2/2 (100%) | 2/2 (100%) |
+| Overall | 6 | 5/6 (83.3%) | 5/6 (83.3%) |
+
+The only rejected image was Global overcast (demo 3, geometry 0.73944,
+diversity 0.26762). All Local and Dual candidates passed round one, so
+reflection was enabled and zero rounds ran. Total planning time was
+104.17 s, generation 24.53 s and reflection 0 s. Peak device usage was
+35,847 MiB and peak summed process-tree RSS was 78.75 GiB. Ollama reported
+4,096 tokens and 3.57 GB resident on GPU. No router, generation or teardown
+errors were reported.
+
+The per-image summary CSV, full records and five-entry accepted manifest
+are under `$P/experiments/phase6d/6770746`. The Flash image tree and
+`demo-comparison.jpg` are under `$F/generated/phase6d/6770746`.
