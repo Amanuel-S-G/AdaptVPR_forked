@@ -17,26 +17,10 @@ from phase6b import ROOT, atomic_write_json, main
 from preprocessing.manifest import build_manifest
 
 
-def run_demo(_project, dataset, evidence, output, digest, ollama_api):
+def make_timed_agent():
     from generation import agent as agent_module
     from generation.llm_client import _RealLLMClient
     from vismatch import get_matcher
-
-    wrapper = ROOT / "tests/run_demo_10.py"
-    spec = importlib.util.spec_from_file_location("adaptvpr_original_demo", wrapper)
-    demo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(demo)
-    sources = demo.load_sources()
-    missing = [sample["gsvcities_path"] for sample in sources
-               if not (dataset / sample["gsvcities_path"]).is_file()]
-    atomic_write_json(evidence / "sources.json", {
-        "dataset": str(dataset), "manifest": str(demo.SOURCES_CSV),
-        "sources": [{**sample, "sha256": hashlib.sha256((dataset / sample["gsvcities_path"]).read_bytes()).hexdigest()}
-                    for sample in sources if sample["gsvcities_path"] not in missing],
-        "missing": missing,
-    })
-    if missing:
-        raise FileNotFoundError(f"Exact demo inputs missing: {missing}")
 
     class TimedAgent(agent_module.SceneAugmentAgent):
         def __init__(self, *args, **kwargs):
@@ -92,6 +76,29 @@ def run_demo(_project, dataset, evidence, output, digest, ollama_api):
             )
             return result
 
+    return TimedAgent
+
+
+def run_demo(_project, dataset, evidence, output, digest, ollama_api):
+    wrapper = ROOT / "tests/run_demo_10.py"
+    spec = importlib.util.spec_from_file_location("adaptvpr_original_demo", wrapper)
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    sources = demo.load_sources()
+    missing = [sample["gsvcities_path"] for sample in sources
+               if not (dataset / sample["gsvcities_path"]).is_file()]
+    atomic_write_json(evidence / "sources.json", {
+        "dataset": str(dataset), "manifest": str(demo.SOURCES_CSV),
+        "sources": [{**sample, "sha256": hashlib.sha256((dataset / sample["gsvcities_path"]).read_bytes()).hexdigest()}
+                    for sample in sources if sample["gsvcities_path"] not in missing],
+        "missing": missing,
+    })
+    if missing:
+        raise FileNotFoundError(f"Exact demo inputs missing: {missing}")
+
+    from generation import agent as agent_module
+
+    TimedAgent = make_timed_agent()
     commands = []
     def execute(command):
         commands.append(command)

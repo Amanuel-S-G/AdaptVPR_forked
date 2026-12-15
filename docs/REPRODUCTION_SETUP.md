@@ -1353,3 +1353,60 @@ errors were reported.
 The per-image summary CSV, full records and five-entry accepted manifest
 are under `$P/experiments/phase6d/6770746`. The Flash image tree and
 `demo-comparison.jpg` are under `$F/generated/phase6d/6770746`.
+
+## Phase 6E: fixed 100-source production baseline on Arrhenius
+
+The immutable input list is `$P/experiments/phase6e/input-manifest.json`.
+Sampling seed **20261215** selects one existing image from each of 20
+distinct place IDs per city in Bangkok, Boston, Buenos Aires, Lisbon and
+Osaka. The ten exact Quick Demo filenames were excluded. The manifest
+records the shuffled order, GSV-Cities relative path and source SHA-256.
+The job uses ordinal symlink directories to retain that order and the
+original filename and city. It does not duplicate source images or replace
+skips or rejections.
+
+From the repository, using the existing Phase 6B paths:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+sbatch --job-name=adaptvpr-phase6e --output="$P/experiments/phase6e/slurm-%j.log" \
+  scripts/phase6b.sbatch phase6e
+```
+
+The same services, 4,096-token Ollama context and strict CUDA matcher
+remain resident for the full production run. The public CLI uses seed 0,
+automatic planning and up to three Local/Dual reflections. Per-sample
+records, errors and VLM events are written incrementally to Disk. Images
+and qualitative panels are on Flash. Before submission, Disk used
+362.7/750 GiB and 1,440,286/1,000,000 files, with 59 days of write grace
+remaining. Flash used 11.9/250 GiB and 475/100,000 files.
+
+Acceptance rates use generated inputs as the denominator, yield uses
+all 100 inputs, and recovery uses samples that entered reflection.
+Reflection wall time includes regeneration and verification. The
+separate reflection timer excludes regeneration, and reported
+verification time overlaps with the reflection timers.
+
+Job 6772368 completed in 30:56 with exit 0. The cohort yielded 38 accepted,
+15 rejected and 47 skipped inputs, with 78 generated rounds and no execution
+or teardown errors. No input was replaced. Reflection recovered 8 of 12
+initial rejections that entered it, and four exhausted all retries.
+
+| Route | Generated | Before reflection | After reflection |
+| --- | ---: | ---: | ---: |
+| Global | 18 | 7/18 (38.9%) | 7/18 (38.9%) |
+| Local | 18 | 12/18 (66.7%) | 17/18 (94.4%) |
+| Dual | 17 | 11/17 (64.7%) | 14/17 (82.4%) |
+| Overall | 53 | 30/53 (56.6%) | 38/53 (71.7%) |
+
+Accepted yield across all inputs was 38%. All 100 planning replies were
+valid JSON. Ten of 175 reflection replies were both length-truncated and
+malformed, with no VLM HTTP errors. The context remained 4,096 tokens.
+LightX2V readiness took 952.33 s and agent/verifier initialization 11.26 s.
+Planning took 307.34 s, generation 290.57 s, verification 58.90 s, and
+reflection wall time 296.37 s (189.44 s excluding regeneration).
+Peak sampled memory was 38,802 MiB GPU and 87.17 GiB summed host RSS.
+
+The fixed manifest, sample and round CSVs, JSON summary, accepted manifest
+and threshold scatter are in `$P/experiments/phase6e/6772368`. Images and
+accepted/rejected panels are in `$F/generated/phase6e/6772368`.

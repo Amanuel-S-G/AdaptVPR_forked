@@ -13,7 +13,7 @@ F=${ADAPTVPR_FLASH_ROOT:-/nobackup/proj/flash/naiss2025-22-1460/personal/amanuel
 phase=${1:-phase6b}
 case "$phase" in
     phase6b|phase6c) default_dataset="$(dirname "$(dirname "$P")")/datasets" ;;
-    phase6d) default_dataset="$(dirname "$(dirname "$P")")/codes/OpenVPRLab/data/train/gsv-cities" ;;
+    phase6d|phase6e) default_dataset="$(dirname "$(dirname "$P")")/codes/OpenVPRLab/data/train/gsv-cities" ;;
     *) exit 2 ;;
 esac
 D=${ADAPTVPR_DATASETS_ROOT:-$default_dataset}
