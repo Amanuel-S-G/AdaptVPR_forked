@@ -1009,3 +1009,132 @@ client and service with identical shared paths; HTTP tunneling alone does not
 transfer their image files. Record measured memory, latency and output evidence
 before expanding to Local/Dual integration. The Phase 5A commands and capacity
 estimates are provisional, not a tested deployment recipe.
+
+## Phase 5B.2: Arrhenius ARM64 LightX2V environment
+
+Use the Disk project root as `P`, its checkout as `R="$P/AdaptVPR_forked"`,
+and `/nobackup/proj/flash/naiss2025-22-1460/personal/amanuels/environment_aware_vpr` as `F`.
+Keep source checkouts and
+`experiments/phase5b2` on Disk. Keep staged inputs and caches under `$F/cache`.
+Use compute-node local scratch for the expanded root filesystem.
+
+The NVIDIA 25.03 manifest resolves to ARM64 digest
+`sha256:fd85ecca9dc831abce5fec544bd861509fc900c4863562fc998bb93da52ccc3e`.
+The login-node conversion staged the OCI layers on Flash before its
+compression process was killed. The native job reuses those layers.
+The recipe preserves NVIDIA's torch and torchvision, builds TorchAudio 2.7.0
+against the bundled torch ABI, and builds Decord 0.6.0 against FFmpeg 4.4.6.
+LightX2V's SPDX metadata requires setuptools 80.9.0 and packaging 24.2 in
+this base. The build pins the HF libraries used by the image encoder.
+
+```bash
+export P R F
+# First-time source setup. Reuse these checkouts on subsequent builds.
+git clone --no-checkout https://github.com/ModelTC/LightX2V.git "$P/external/LightX2V"
+git -C "$P/external/LightX2V" fetch --depth=1 origin 522609ecc121b49c20d201b3f00c3dc052821bce
+git clone --branch v0.6.0 --depth=1 --recurse-submodules https://github.com/dmlc/decord.git "$P/external/decord"
+git clone --branch v2.7.0 --depth=1 https://github.com/pytorch/audio.git "$P/external/torchaudio"
+mkdir -p "$F"/{cache/apptainer,tmp,generated} "$P/experiments/phase5b2"
+export APPTAINER_CACHEDIR="$F/cache/apptainer"
+git -C "$P/external/LightX2V" archive --format=tar.gz \
+  522609ecc121b49c20d201b3f00c3dc052821bce >"$F/cache/lightx2v-522609e.tar.gz"
+test "$(git -C "$P/external/decord" rev-parse HEAD)" = 6a3617cef035535193f390f86399dde139fa2a53
+tar --exclude=.git -czf "$F/cache/decord-6a3617c.tar.gz" -C "$P/external/decord" .
+git -C "$P/external/torchaudio" archive --format=tar.gz \
+  654fee8fd17784271be1637eac1293fd834b4e9a >"$F/cache/torchaudio-v2.7.0.tar.gz"
+curl -fLSs -o "$F/cache/ffmpeg-4.4.6.tar.xz" https://ffmpeg.org/releases/ffmpeg-4.4.6.tar.xz
+```
+
+Request the native build with `-A naiss2026-4-2032-gpu -p gpu --gpus=1
+--mem=64G -c 16 -t 01:00:00`. Confirm at least 55 GiB of free local scratch:
+
+```bash
+cd "$R"
+export APPTAINER_TMPDIR="$(mktemp -d "${SLURM_TMPDIR:-/tmp}/adaptvpr-build.XXXXXXXX")"
+apptainer build --fakeroot --mksquashfs-args '-comp zstd -processors 8 -mem 2G' \
+  --build-arg LIGHTX2V_ARCHIVE="$F/cache/lightx2v-522609e.tar.gz" \
+  --build-arg TORCHAUDIO_ARCHIVE="$F/cache/torchaudio-v2.7.0.tar.gz" \
+  --build-arg DECORD_ARCHIVE="$F/cache/decord-6a3617c.tar.gz" \
+  --build-arg FFMPEG_ARCHIVE="$F/cache/ffmpeg-4.4.6.tar.xz" \
+  "$P/containers/lightx2v-arm64.sif" scripts/lightx2v-arm64.def
+```
+
+In a validation allocation with `-A naiss2026-4-2032-gpu -p gpu --gpus=1
+--mem=48G -c 16 -t 00:15:00`:
+
+```bash
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+if [[ -v CUDA_VISIBLE_DEVICES ]]; then
+  export APPTAINERENV_CUDA_VISIBLE_DEVICES="$CUDA_VISIBLE_DEVICES"
+fi
+apptainer exec --cleanenv --nv --bind "$R:$R:ro" --bind "$F:$F" \
+  --env "HF_HUB_OFFLINE=1,PYTHONDONTWRITEBYTECODE=1,MAX_JOBS=8,TORCH_EXTENSIONS_DIR=$F/cache/torch-extensions,XDG_CACHE_HOME=$F/cache/xdg,HF_HOME=$F/cache/huggingface" \
+  "$P/containers/lightx2v-arm64.sif" python -u "$R/scripts/validate_lightx2v_arm64.py"
+```
+
+The smoke test checks CUDA BF16 SDPA, native imports, both LightX2V imports,
+and pip consistency without loading model weights. Build and validation
+output belong under `$P/experiments/phase5b2`.
+
+Validated on 2026-12-14. Build job 6668454 and validation job 6668455
+both exited successfully. The ARM64 SIF at `$P/containers/lightx2v-arm64.sif`
+is 10,207,559,680 bytes (9.51 GiB). The validation node reported a GH200
+with 97,871 MiB of VRAM and driver 580.196.11. Apptainer 1.6.0 ran Python
+3.12.3, PyTorch 2.7.0a0+7c8ec84dab.nv25.03, and CUDA 12.8.
+
+CUDA BF16 SDPA, `LightX2VPipeline`, the existing adapter and its source
+revision check, native imports, and `pip check` passed. Native imports
+reported Decord 0.6.0, TorchAudio 2.7.0, TorchVision 0.22.0a0, PyAV 19.1.0,
+and NGC OpenCV 4.10.0. The `opencv-python` 4.11.0.86 wheel satisfied the upstream
+package requirement; the runtime imported the NGC binding. Optional FlashAttention
+and SageAttention warnings do not block the configured torch SDPA path.
+All 16 repository unit tests passed on Python 3.13.5. Logs are in
+`$P/experiments/phase5b2`, and the package snapshot is
+`/opt/lightx2v-pip-freeze.txt` inside the SIF. Model acquisition and
+image-edit inference remain for the next phase.
+
+## Phase 5B.3 and minimal Phase 5C on Arrhenius
+
+The Disk model directories are `$P/models/Qwen-Image-Edit-2511` and
+`$P/models/Qwen-Image-Edit-2511-Lightning`. Acquisition used the pinned
+Hub revisions in Phase 5A and fetched only the base model components and
+the four-step BF16 LoRA. All 34 files (58,570,062,990 bytes) passed their
+Hub SHA-256 or Git blob hash checks. Both shard indexes resolved locally.
+See `$P/experiments/phase5b3/checkpoint-manifest.json` and `checkpoints.log`.
+
+The frozen input manifest in that directory records the original prompt
+builder output, production negative prompt, source hash, and seed for one
+Bonn Local vehicle edit (42) and one Freiburg Dual rain + vehicle edit (43).
+The smoke client uses the existing HTTP adapter, JPEG quality 95 requests,
+and the production client's Lanczos pairing at source resolution. Raw adapter
+outputs and source/generated pairs are kept on Flash. Disk retains the manifest,
+load and request timings, resource trace, and service logs.
+
+From the repository, after verifying the checkpoint manifest:
+
+```bash
+export ADAPTVPR_PROJECT_ROOT="$P" ADAPTVPR_FLASH_ROOT="$F"
+mkdir -p "$P/experiments/phase5c"
+sbatch --output="$P/experiments/phase5c/slurm-%j.log" scripts/phase5c_lightx2v.sbatch
+```
+
+The job uses the validated ARM64 SIF with offline model loading, one GH200,
+120 GiB host RAM, 16 CPUs, and a two-hour limit. Block offload, BF16, four
+steps, guidance 1.0, static LoRA at strength 1.0, adaptive resizing, and
+`torch_sdpa` match the reference adapter configuration.
+
+Job 6671735 completed with exit 0 on 2026-12-14 using the existing SIF.
+Readiness took 904.20 s, including 888.17 s in the model loader. The adapter
+applied all 720 LoRA adjustments. The Local HTTP request took 12.56 s and the
+Dual request 4.35 s. Peak sampled GPU usage was 20,231 MiB, and the adapter's
+host RSS high-water mark was 72,893,824 KiB (69.52 GiB). Both requests returned
+HTTP 200 and produced valid PNGs. The Local edit changed multiple street
+participants and parked vehicles. The Dual edit added heavy rain and a truck.
+Formal geometry and edit verification remain pending on the laptop.
+
+See `$P/experiments/phase5c/6671735/results.json` for prompts, seeds, timings,
+artifact hashes, and output paths, and its `resources.csv` for sampled memory.
+Flash pairs and raw outputs are in `$F/generated/phase5c/6671735`. Apptainer
+logged a squashfuse timeout and bus error during teardown after both outputs
+were saved and the adapter shut down. Slurm completed with exit 0.
+All 16 repository unit tests passed.

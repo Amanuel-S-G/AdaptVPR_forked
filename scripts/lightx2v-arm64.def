@@ -1,0 +1,73 @@
+Bootstrap: docker
+From: nvcr.io/nvidia/pytorch@sha256:fd85ecca9dc831abce5fec544bd861509fc900c4863562fc998bb93da52ccc3e
+
+%files
+    {{ LIGHTX2V_ARCHIVE }} /opt/lightx2v.tar.gz
+    {{ TORCHAUDIO_ARCHIVE }} /opt/torchaudio.tar.gz
+    {{ DECORD_ARCHIVE }} /opt/decord.tar.gz
+    {{ FFMPEG_ARCHIVE }} /opt/ffmpeg-4.4.6.tar.xz
+    adapters/requirements.txt /opt/adaptvpr-adapter-requirements.txt
+
+%post
+    set -eu
+    test "$(uname -m)" = aarch64
+    export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_NO_CACHE_DIR=1
+    export CMAKE_BUILD_PARALLEL_LEVEL=12
+    command -v cmake >/dev/null || python -m pip install 'cmake==3.31.6'
+
+    cd /opt
+    echo '2290461f467c08ab801731ed412d8e724a5511d6c33173654bd9c1d2e25d0617  ffmpeg-4.4.6.tar.xz' | sha256sum -c -
+    tar -xf ffmpeg-4.4.6.tar.xz
+    cd ffmpeg-4.4.6
+    ./configure --prefix=/opt/decord-ffmpeg --enable-shared --disable-static \
+        --disable-programs --disable-doc --disable-debug --disable-autodetect
+    make -j"$CMAKE_BUILD_PARALLEL_LEVEL"
+    make install
+    printf '%s\n' /opt/decord-ffmpeg/lib >/etc/ld.so.conf.d/decord-ffmpeg.conf
+    ldconfig
+
+    mkdir -p /opt/decord /opt/lightx2v
+    tar -xf /opt/decord.tar.gz -C /opt/decord
+    tar -xf /opt/lightx2v.tar.gz -C /opt/lightx2v
+    printf '%s\n' 522609ecc121b49c20d201b3f00c3dc052821bce >/opt/lightx2v/.adaptvpr-source-revision
+    cmake -S /opt/decord -B /opt/decord/build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DUSE_CUDA=OFF -DFFMPEG_DIR=/opt/decord-ffmpeg
+    cmake --build /opt/decord/build
+    cd /opt/decord/python
+    python setup.py bdist_wheel
+    python -m pip install --no-deps dist/decord-*.whl
+
+    # NGC 25.03 ARM64 ships torch and torchvision. Build the matching audio
+    # dependency against that torch ABI, with unused audio backends disabled.
+    mkdir /opt/torchaudio
+    tar -xf /opt/torchaudio.tar.gz -C /opt/torchaudio
+    PYTORCH_VERSION="$(python -c 'from importlib.metadata import version; print(version("torch"))')" \
+        BUILD_VERSION=2.7.0 BUILD_SOX=0 BUILD_RNNT=0 USE_FFMPEG=0 USE_CUDA=0 \
+        MAX_JOBS=8 python -m pip install --no-deps --no-build-isolation /opt/torchaudio
+
+    # Keep the NGC CUDA stack. Refresh the HF stack for the Qwen image encoder.
+    sed -E '/^(transformers|tokenizers|huggingface[-_]hub|diffusers|accelerate|safetensors|torch|torchvision|torchaudio|setuptools|packaging)([ =<>!~@;]|$)/Id' \
+        /etc/pip/constraint.txt >/opt/lightx2v-constraints.txt
+    python - <<'PY' >>/opt/lightx2v-constraints.txt
+from importlib.metadata import version
+for name in ("torch", "torchvision", "torchaudio"):
+    print(f"{name}=={version(name)}")
+PY
+    export PIP_CONSTRAINT=/opt/lightx2v-constraints.txt
+    python -m pip install "setuptools==80.9.0" "packaging==24.2"
+    python -m pip install --no-build-isolation --pre \
+        'transformers==4.57.6' 'diffusers==0.36.0' 'opencv-python==4.11.0.86' \
+        /opt/lightx2v -r /opt/adaptvpr-adapter-requirements.txt
+    python -m pip check
+    python -m pip freeze >/opt/lightx2v-pip-freeze.txt
+    rm -rf /opt/torchaudio /opt/torchaudio.tar.gz /opt/decord /opt/ffmpeg-4.4.6 /opt/decord.tar.gz /opt/lightx2v.tar.gz /opt/ffmpeg-4.4.6.tar.xz
+
+%environment
+    export LIGHTX2V_ROOT="${LIGHTX2V_ROOT:-/opt/lightx2v}"
+    export PLATFORM="${PLATFORM:-cuda}"
+
+%labels
+    LightX2VRevision 522609ecc121b49c20d201b3f00c3dc052821bce
+    TorchAudioRevision 654fee8fd17784271be1637eac1293fd834b4e9a
+    DecordRevision 6a3617cef035535193f390f86399dde139fa2a53
+    NGCARM64Manifest sha256:fd85ecca9dc831abce5fec544bd861509fc900c4863562fc998bb93da52ccc3e
